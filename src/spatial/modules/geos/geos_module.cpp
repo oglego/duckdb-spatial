@@ -2327,6 +2327,136 @@ struct ST_Normalize {
 	}
 };
 
+struct ST_OffsetCurve {
+
+	static void Execute(DataChunk &args, ExpressionState &state, Vector &result) {
+		auto &lstate = LocalState::ResetAndGet(state);
+
+		BinaryExecutor::Execute<string_t, double, string_t>(args.data[0], args.data[1], result, args.size(),
+		                                                    [&](const string_t &blob, double radius) {
+			                                                    const auto geom = lstate.Deserialize(blob);
+			                                                    const auto buffer = geom.get_offset_curve(radius, 8);
+			                                                    return lstate.Serialize(result, buffer);
+		                                                    });
+	}
+
+	static void ExecuteWithSegments(DataChunk &args, ExpressionState &state, Vector &result) {
+		auto &lstate = LocalState::ResetAndGet(state);
+
+		TernaryExecutor::Execute<string_t, double, int32_t, string_t>(
+		    args.data[0], args.data[1], args.data[2], result,
+		    [&](const string_t &blob, double radius, int32_t segments) {
+			    const auto geom = lstate.Deserialize(blob);
+			    const auto buffer = geom.get_offset_curve(radius, segments);
+			    return lstate.Serialize(result, buffer);
+		    });
+	}
+
+	template <class T>
+	static T TryParseStringArgument(const char *name, const vector<string> &keys, const vector<T> &values,
+	                                const string_t &arg) {
+		D_ASSERT(keys.size() == values.size());
+		for (idx_t i = 0; i < keys.size(); i++) {
+			if (StringUtil::CIEquals(keys[i], arg.GetString())) {
+				return values[i];
+			}
+		}
+
+		auto candidates = StringUtil::Join(keys, ", ");
+		throw InvalidInputException("Unknown %s: '%s', accepted inputs: %s", name, arg.GetString().c_str(),
+		                            candidates.c_str());
+	}
+
+	static void ExecuteWithStyle(DataChunk &args, ExpressionState &state, Vector &result) {
+		auto &lstate = LocalState::ResetAndGet(state);
+
+		VariadicExecutor::Execute<string_t, string_t, double, int32_t, string_t, string_t, double>(
+		    args, result,
+		    [&](const string_t &blob, double radius, int32_t segments, const string_t &cap_style_str,
+		        const string_t &join_style_str, double mitre_limit) {
+			    const auto geom = lstate.Deserialize(blob);
+			    const auto cap_style = TryParseStringArgument<GEOSBufCapStyles>(
+			        "cap style", {"CAP_ROUND", "CAP_FLAT", "CAP_SQUARE"},
+			        {GEOSBUF_CAP_ROUND, GEOSBUF_CAP_FLAT, GEOSBUF_CAP_SQUARE}, cap_style_str);
+
+			    const auto join_style = TryParseStringArgument<GEOSBufJoinStyles>(
+			        "join style", {"JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL"},
+			        {GEOSBUF_JOIN_ROUND, GEOSBUF_JOIN_MITRE, GEOSBUF_JOIN_BEVEL}, join_style_str);
+
+			    const auto buffer = geom.get_buffer_style(radius, segments, cap_style, join_style, mitre_limit);
+			    return lstate.Serialize(result, buffer);
+		    });
+	}
+
+	static constexpr auto DESCRIPTION = R"(
+	    Returns a buffer around the input geometry at the target distance
+
+	    `geom` is the input geometry.
+
+	    `distance` is the target distance for the buffer, using the same units as the input geometry.
+
+	    `num_triangles` represents how many triangles that will be produced to approximate a quarter circle. The larger the number, the smoother the resulting geometry. The default value is 8.
+
+		`cap_style` must be one of "CAP_ROUND", "CAP_FLAT", "CAP_SQUARE". This parameter is case-insensitive.
+
+	    `join_style` must be one of "JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL". This parameter is case-insensitive.
+
+	    `mitre_limit` only applies when `join_style` is "JOIN_MITRE". It is the ratio of the distance from the corner to the mitre point to the corner radius. The default value is 1.0.
+
+	    This is a planar operation and will not take into account the curvature of the earth.
+	)";
+	static constexpr auto EXAMPLE = "";
+
+	static void Register(ExtensionLoader &loader) {
+
+		FunctionBuilder::RegisterScalar(loader, "ST_OffsetCurve", [](ScalarFunctionBuilder &func) {
+			func.AddVariant([](ScalarFunctionVariantBuilder &variant) {
+				variant.AddParameter("geom", LogicalType::GEOMETRY());
+				variant.AddParameter("distance", LogicalType::DOUBLE);
+				variant.SetReturnType(LogicalType::GEOMETRY());
+				variant.SetResolveTypes(GeoTypes::PropagateCRS);
+
+				variant.SetInit(LocalState::Init);
+				variant.SetFunction(Execute);
+				variant.CanThrowErrors();
+			});
+
+			func.AddVariant([](ScalarFunctionVariantBuilder &variant) {
+				variant.AddParameter("geom", LogicalType::GEOMETRY());
+				variant.AddParameter("distance", LogicalType::DOUBLE);
+				variant.AddParameter("num_triangles", LogicalType::INTEGER);
+				variant.SetReturnType(LogicalType::GEOMETRY());
+				variant.SetResolveTypes(GeoTypes::PropagateCRS);
+
+				variant.SetInit(LocalState::Init);
+				variant.SetFunction(ExecuteWithSegments);
+				variant.CanThrowErrors();
+			});
+
+			func.AddVariant([](ScalarFunctionVariantBuilder &variant) {
+				variant.AddParameter("geom", LogicalType::GEOMETRY());
+				variant.AddParameter("distance", LogicalType::DOUBLE);
+				variant.AddParameter("num_triangles", LogicalType::INTEGER);
+				variant.AddParameter("cap_style", LogicalType::VARCHAR);
+				variant.AddParameter("join_style", LogicalType::VARCHAR);
+				variant.AddParameter("mitre_limit", LogicalType::DOUBLE);
+				variant.SetReturnType(LogicalType::GEOMETRY());
+				variant.SetResolveTypes(GeoTypes::PropagateCRS);
+
+				variant.SetInit(LocalState::Init);
+				variant.SetFunction(ExecuteWithStyle);
+				variant.CanThrowErrors();
+			});
+
+			func.SetDescription(DESCRIPTION);
+			func.SetExample(EXAMPLE);
+
+			func.SetTag("ext", "spatial");
+			func.SetTag("category", "construction");
+		});
+	}
+};
+
 struct ST_Overlaps : SymmetricPreparedBinaryFunction<ST_Overlaps> {
 	static bool ExecutePredicateNormal(const GeosGeometry &lhs, const GeosGeometry &rhs) {
 		return lhs.overlaps(rhs);

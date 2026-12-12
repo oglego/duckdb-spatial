@@ -108,6 +108,7 @@
 | [`ST_NumGeometries`](#st_numgeometries) | Returns the number of component geometries in a collection geometry. |
 | [`ST_NumInteriorRings`](#st_numinteriorrings) | Returns the number of interior rings of a polygon |
 | [`ST_NumPoints`](#st_numpoints) | Returns the number of vertices within a geometry |
+| [`ST_OffsetCurve](#st_offsetcurve) | Returns an offset line at a given distance and side from an input line.
 | [`ST_Overlaps`](#st_overlaps) | Returns true if the geometries overlap |
 | [`ST_Perimeter`](#st_perimeter) | Returns the length of the perimeter of the geometry |
 | [`ST_Perimeter_Spheroid`](#st_perimeter_spheroid) | Returns the length of the perimeter in meters using an ellipsoidal model of the earths surface |
@@ -2391,6 +2392,21 @@ UBIGINT ST_NumPoints (box BOX_2D)
 #### Description
 
 Returns the number of vertices within a geometry
+
+----
+
+### ST_OffsetCurve 
+
+
+#### Signatures
+
+```sql
+GEOMETRY ST_OffsetCurve (geometry line, float signed_distance, text style_parameters='')
+```
+
+#### Description
+
+Returns an offset line at a given distance and side from an input line.
 
 ----
 
