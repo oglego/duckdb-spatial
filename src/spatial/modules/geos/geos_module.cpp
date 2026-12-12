@@ -93,6 +93,25 @@ GeosGeometry LocalState::Deserialize(const string_t &blob) {
 	return GeosGeometry(ctx, geom);
 }
 
+template <class T>
+T TryParseStringArgument(const char *name, const vector<string> &keys, const vector<T> &values, const string_t &arg) {
+	D_ASSERT(keys.size() == values.size());
+	for (idx_t i = 0; i < keys.size(); i++) {
+		if (StringUtil::CIEquals(keys[i], arg.GetString())) {
+			return values[i];
+		}
+	}
+
+	auto candidates = StringUtil::Join(keys, ", ");
+	throw InvalidInputException("Unknown %s: '%s', accepted inputs: %s", name, arg.GetString().c_str(),
+	                            candidates.c_str());
+}
+
+GEOSBufJoinStyles ParseJoinStyle(const string_t &arg) {
+	return TryParseStringArgument<GEOSBufJoinStyles>("join style", {"JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL"},
+	                                                 {GEOSBUF_JOIN_ROUND, GEOSBUF_JOIN_MITRE, GEOSBUF_JOIN_BEVEL}, arg);
+}
+
 } // namespace
 
 //------------------------------------------------------------------------------
@@ -790,21 +809,6 @@ struct ST_Buffer {
 		    });
 	}
 
-	template <class T>
-	static T TryParseStringArgument(const char *name, const vector<string> &keys, const vector<T> &values,
-	                                const string_t &arg) {
-		D_ASSERT(keys.size() == values.size());
-		for (idx_t i = 0; i < keys.size(); i++) {
-			if (StringUtil::CIEquals(keys[i], arg.GetString())) {
-				return values[i];
-			}
-		}
-
-		auto candidates = StringUtil::Join(keys, ", ");
-		throw InvalidInputException("Unknown %s: '%s', accepted inputs: %s", name, arg.GetString().c_str(),
-		                            candidates.c_str());
-	}
-
 	static void ExecuteWithStyle(DataChunk &args, ExpressionState &state, Vector &result) {
 		auto &lstate = LocalState::ResetAndGet(state);
 
@@ -817,9 +821,7 @@ struct ST_Buffer {
 			        "cap style", {"CAP_ROUND", "CAP_FLAT", "CAP_SQUARE"},
 			        {GEOSBUF_CAP_ROUND, GEOSBUF_CAP_FLAT, GEOSBUF_CAP_SQUARE}, cap_style_str);
 
-			    const auto join_style = TryParseStringArgument<GEOSBufJoinStyles>(
-			        "join style", {"JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL"},
-			        {GEOSBUF_JOIN_ROUND, GEOSBUF_JOIN_MITRE, GEOSBUF_JOIN_BEVEL}, join_style_str);
+			    const auto join_style = ParseJoinStyle(join_style_str);
 
 			    const auto buffer = geom.get_buffer_style(radius, segments, cap_style, join_style, mitre_limit);
 			    return lstate.Serialize(result, buffer);
@@ -2321,6 +2323,158 @@ struct ST_Normalize {
 			});
 
 			func.SetDescription("Returns the \"normalized\" representation of the geometry");
+			func.SetTag("ext", "spatial");
+			func.SetTag("category", "construction");
+		});
+	}
+};
+
+struct ST_OffsetCurve {
+
+	static constexpr int32_t DEFAULT_SEGMENTS = 8;
+	static constexpr double DEFAULT_MITRE_LIMIT = 5.0;
+	// GEOS spends time proportional to quadsegs, even when the extra vertices are discarded
+	static constexpr int32_t MAX_SEGMENTS = 1000;
+
+	static string_t OffsetCurve(LocalState &lstate, Vector &result, const string_t &blob, double distance,
+	                            int32_t segments, GEOSBufJoinStyles join_style, double mitre_limit) {
+		if (!Value::IsFinite(distance)) {
+			throw InvalidInputException("ST_OffsetCurve: distance must be a finite number");
+		}
+		if (join_style != GEOSBUF_JOIN_MITRE) {
+			// Unused by the other join styles, don't pass arbitrary values on to GEOS
+			mitre_limit = DEFAULT_MITRE_LIMIT;
+		} else if (!Value::IsFinite(mitre_limit)) {
+			throw InvalidInputException("ST_OffsetCurve: mitre_limit must be a finite number");
+		} else if (mitre_limit <= 0) {
+			throw InvalidInputException("ST_OffsetCurve: mitre_limit must be greater than zero");
+		}
+		if (segments > MAX_SEGMENTS) {
+			throw InvalidInputException("ST_OffsetCurve: quadsegs must be at most %d", MAX_SEGMENTS);
+		}
+
+		const auto geom = lstate.Deserialize(blob);
+		if (geom.type() != GEOS_LINESTRING && geom.type() != GEOS_MULTILINESTRING) {
+			throw InvalidInputException("ST_OffsetCurve: input must be a LINESTRING or MULTILINESTRING");
+		}
+
+		const auto curve = geom.get_offset_curve(distance, segments, join_style, mitre_limit);
+		return lstate.Serialize(result, curve);
+	}
+
+	static void Execute(DataChunk &args, ExpressionState &state, Vector &result) {
+		auto &lstate = LocalState::ResetAndGet(state);
+
+		BinaryExecutor::Execute<string_t, double, string_t>(
+		    args.data[0], args.data[1], result, args.size(), [&](const string_t &blob, double distance) {
+			    return OffsetCurve(lstate, result, blob, distance, DEFAULT_SEGMENTS, GEOSBUF_JOIN_ROUND,
+			                       DEFAULT_MITRE_LIMIT);
+		    });
+	}
+
+	static void ExecuteWithSegments(DataChunk &args, ExpressionState &state, Vector &result) {
+		auto &lstate = LocalState::ResetAndGet(state);
+
+		TernaryExecutor::Execute<string_t, double, int32_t, string_t>(
+		    args.data[0], args.data[1], args.data[2], result,
+		    [&](const string_t &blob, double distance, int32_t segments) {
+			    return OffsetCurve(lstate, result, blob, distance, segments, GEOSBUF_JOIN_ROUND, DEFAULT_MITRE_LIMIT);
+		    });
+	}
+
+	static void ExecuteWithJoinStyle(DataChunk &args, ExpressionState &state, Vector &result) {
+		auto &lstate = LocalState::ResetAndGet(state);
+
+		VariadicExecutor::Execute<string_t, string_t, double, int32_t, string_t>(
+		    args, result, [&](const string_t &blob, double distance, int32_t segments, const string_t &join_style) {
+			    return OffsetCurve(lstate, result, blob, distance, segments, ParseJoinStyle(join_style),
+			                       DEFAULT_MITRE_LIMIT);
+		    });
+	}
+
+	static void ExecuteWithStyle(DataChunk &args, ExpressionState &state, Vector &result) {
+		auto &lstate = LocalState::ResetAndGet(state);
+
+		VariadicExecutor::Execute<string_t, string_t, double, int32_t, string_t, double>(
+		    args, result,
+		    [&](const string_t &blob, double distance, int32_t segments, const string_t &join_style,
+		        double mitre_limit) {
+			    return OffsetCurve(lstate, result, blob, distance, segments, ParseJoinStyle(join_style), mitre_limit);
+		    });
+	}
+
+	static constexpr auto DESCRIPTION = R"(
+	    Returns the offset curve of a line.
+
+	    Input must be a LINESTRING or MULTILINESTRING. Positive distances offset to the left of the line direction; negative distances offset to the right. The result may have a different geometry type, and collapsed parts are omitted.
+
+	    `quadsegs` controls round join smoothness (default 8, maximum 1000). `join_style` accepts "JOIN_ROUND", "JOIN_MITRE", or "JOIN_BEVEL". `mitre_limit` applies only to mitre joins and must be positive (default 5).
+
+	    Results are 2D except at zero distance, when GEOS returns the input unchanged. Outward offsets of closed lines may omit corners or sides. Non-finite coordinates may be ignored. This is a planar operation.
+
+	)";
+	static constexpr auto EXAMPLE = R"(
+	    SELECT ST_AsText(ST_OffsetCurve('LINESTRING(0 0, 10 0, 10 10)'::GEOMETRY, 1));
+	    ----
+	    LINESTRING (0 1, 9 1, 9 10)
+	)";
+
+	static void Register(ExtensionLoader &loader) {
+
+		FunctionBuilder::RegisterScalar(loader, "ST_OffsetCurve", [](ScalarFunctionBuilder &func) {
+			func.AddVariant([](ScalarFunctionVariantBuilder &variant) {
+				variant.AddParameter("geom", LogicalType::GEOMETRY());
+				variant.AddParameter("distance", LogicalType::DOUBLE);
+				variant.SetReturnType(LogicalType::GEOMETRY());
+				variant.SetResolveTypes(GeoTypes::PropagateCRS);
+
+				variant.SetInit(LocalState::Init);
+				variant.SetFunction(Execute);
+				variant.CanThrowErrors();
+			});
+
+			func.AddVariant([](ScalarFunctionVariantBuilder &variant) {
+				variant.AddParameter("geom", LogicalType::GEOMETRY());
+				variant.AddParameter("distance", LogicalType::DOUBLE);
+				variant.AddParameter("quadsegs", LogicalType::INTEGER);
+				variant.SetReturnType(LogicalType::GEOMETRY());
+				variant.SetResolveTypes(GeoTypes::PropagateCRS);
+
+				variant.SetInit(LocalState::Init);
+				variant.SetFunction(ExecuteWithSegments);
+				variant.CanThrowErrors();
+			});
+
+			func.AddVariant([](ScalarFunctionVariantBuilder &variant) {
+				variant.AddParameter("geom", LogicalType::GEOMETRY());
+				variant.AddParameter("distance", LogicalType::DOUBLE);
+				variant.AddParameter("quadsegs", LogicalType::INTEGER);
+				variant.AddParameter("join_style", LogicalType::VARCHAR);
+				variant.SetReturnType(LogicalType::GEOMETRY());
+				variant.SetResolveTypes(GeoTypes::PropagateCRS);
+
+				variant.SetInit(LocalState::Init);
+				variant.SetFunction(ExecuteWithJoinStyle);
+				variant.CanThrowErrors();
+			});
+
+			func.AddVariant([](ScalarFunctionVariantBuilder &variant) {
+				variant.AddParameter("geom", LogicalType::GEOMETRY());
+				variant.AddParameter("distance", LogicalType::DOUBLE);
+				variant.AddParameter("quadsegs", LogicalType::INTEGER);
+				variant.AddParameter("join_style", LogicalType::VARCHAR);
+				variant.AddParameter("mitre_limit", LogicalType::DOUBLE);
+				variant.SetReturnType(LogicalType::GEOMETRY());
+				variant.SetResolveTypes(GeoTypes::PropagateCRS);
+
+				variant.SetInit(LocalState::Init);
+				variant.SetFunction(ExecuteWithStyle);
+				variant.CanThrowErrors();
+			});
+
+			func.SetDescription(DESCRIPTION);
+			func.SetExample(EXAMPLE);
+
 			func.SetTag("ext", "spatial");
 			func.SetTag("category", "construction");
 		});
@@ -3889,6 +4043,7 @@ void RegisterGEOSModule(ExtensionLoader &loader) {
 	ST_MinimumRotatedRectangle::Register(loader);
 	ST_Node::Register(loader);
 	ST_Normalize::Register(loader);
+	ST_OffsetCurve::Register(loader);
 	ST_Overlaps::Register(loader);
 	ST_PointOnSurface::Register(loader);
 	ST_Polygonize::Register(loader);

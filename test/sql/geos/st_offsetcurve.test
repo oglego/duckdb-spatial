@@ -1,0 +1,124 @@
+require spatial
+
+# Basic offsets, zero distance, and closed lines
+query IIII
+SELECT ST_AsText(ST_OffsetCurve(line, 1)),
+       ST_AsText(ST_OffsetCurve(line, -1, 8, 'JOIN_MITRE', 5)),
+       ST_AsText(ST_OffsetCurve(line, 0)),
+       ST_AsText(ST_OffsetCurve(closed_line, 1))
+FROM (VALUES
+    ('LINESTRING(0 0, 10 0, 10 10)'::GEOMETRY,
+     'LINESTRING(0 0, 10 0, 10 10, 0 10, 0 0)'::GEOMETRY)
+) t(line, closed_line);
+----
+LINESTRING (0 1, 9 1, 9 10)	LINESTRING (0 -1, 11 -1, 11 10)	LINESTRING (0 0, 10 0, 10 10)	LINESTRING (1 1, 9 1, 9 9, 1 9, 1 1)
+
+# Join styles, case handling, and quadsegs
+query IIII
+SELECT ST_NPoints(ST_OffsetCurve(line, -1)),
+       ST_NPoints(ST_OffsetCurve(line, -1, 16)),
+       ST_NPoints(ST_OffsetCurve(line, -1, 8, 'join_bevel')),
+       ST_NPoints(ST_OffsetCurve(line, -1, 8, 'JOIN_MITRE', 5))
+FROM (VALUES ('LINESTRING(0 0, 10 0, 10 10)'::GEOMETRY)) t(line);
+----
+11	19	4	3
+
+# Values below 8 use the same round join resolution as 8
+query III
+SELECT ST_NPoints(ST_OffsetCurve(line, -1, 0)),
+       ST_NPoints(ST_OffsetCurve(line, -1, 1)),
+       ST_NPoints(ST_OffsetCurve(line, -1, 8))
+FROM (VALUES ('LINESTRING(0 0, 10 0, 10 10)'::GEOMETRY)) t(line);
+----
+11	11	11
+
+# Mitre limits clip the corner when below its ratio
+query II
+SELECT ST_NPoints(ST_OffsetCurve(line, -1, 8, 'JOIN_MITRE', 1)),
+       ST_NPoints(ST_OffsetCurve(line, -1, 8, 'JOIN_MITRE', 5))
+FROM (VALUES ('LINESTRING(0 0, 10 0, 10 10)'::GEOMETRY)) t(line);
+----
+4	3
+
+# MultiLineString inputs and result type changes
+query II
+SELECT ST_AsText(ST_OffsetCurve(line, 1)),
+       ST_GeometryType(ST_OffsetCurve('LINESTRING(0 0, 10 10, 10 0, 0 10)'::GEOMETRY, 1))
+FROM (VALUES ('MULTILINESTRING((0 0, 1 0), (0 2, 1 2))'::GEOMETRY)) t(line);
+----
+MULTILINESTRING ((0 1, 1 1), (0 3, 1 3))	MULTILINESTRING
+
+# NULL propagation for each overload
+query IIII
+SELECT ST_OffsetCurve(NULL::GEOMETRY, 1),
+       ST_OffsetCurve(line, NULL),
+       ST_OffsetCurve(line, 1, NULL),
+       ST_OffsetCurve(line, 1, 8, 'JOIN_MITRE', NULL)
+FROM (VALUES ('LINESTRING(0 0, 10 0)'::GEOMETRY)) t(line);
+----
+NULL	NULL	NULL	NULL
+
+# Empty, collapsed, and zero-length results
+query III
+SELECT ST_IsEmpty(ST_OffsetCurve('LINESTRING EMPTY'::GEOMETRY, 1)),
+       ST_IsEmpty(ST_OffsetCurve('LINESTRING(0 0, 1 0, 1 1)'::GEOMETRY, 5)),
+       ST_AsText(ST_OffsetCurve('LINESTRING(1 1, 1 1)'::GEOMETRY, 0));
+----
+true	true	LINESTRING EMPTY
+
+# Z and M are dropped except when zero distance returns the input unchanged
+query IIII
+SELECT ST_HasZ(ST_OffsetCurve('LINESTRING Z (0 0 5, 10 0 6)'::GEOMETRY, 1)),
+       ST_HasZ(ST_OffsetCurve('LINESTRING Z (0 0 5, 10 0 6)'::GEOMETRY, 0)),
+       ST_HasM(ST_OffsetCurve('LINESTRING M (0 0 1, 10 0 2)'::GEOMETRY, 1)),
+       ST_HasM(ST_OffsetCurve('LINESTRING M (0 0 1, 10 0 2)'::GEOMETRY, 0));
+----
+false	true	false	true
+
+# CRS propagation through each overload
+query IIII
+SELECT ST_CRS(ST_OffsetCurve(line, 1)),
+       ST_CRS(ST_OffsetCurve(line, 1, 8)),
+       ST_CRS(ST_OffsetCurve(line, 1, 8, 'JOIN_BEVEL')),
+       ST_CRS(ST_OffsetCurve(line, 1, 8, 'JOIN_MITRE', 5))
+FROM (VALUES ('LINESTRING(0 0, 10 0)'::GEOMETRY('EPSG:3857'))) t(line);
+----
+EPSG:3857	EPSG:3857	EPSG:3857	EPSG:3857
+
+# GEOS can lose sides when offsetting a closed line outwards
+query I
+SELECT ST_AsText(ST_OffsetCurve('LINESTRING(0 0, 10 0, 10 10, 0 10, 0 0)'::GEOMETRY, -1, 8, 'JOIN_MITRE'));
+----
+LINESTRING (11 -1, 11 11, -1 11)
+
+# Invalid arguments
+statement error
+SELECT ST_OffsetCurve('POINT(0 0)'::GEOMETRY, 1);
+----
+must be a LINESTRING
+
+statement error
+SELECT ST_OffsetCurve('LINESTRING(0 0, 10 0)'::GEOMETRY, 'nan'::DOUBLE);
+----
+must be a finite number
+
+statement error
+SELECT ST_OffsetCurve('LINESTRING(0 0, 10 0)'::GEOMETRY, 1, 8, 'MITRE', 5);
+----
+Unknown join style
+
+statement error
+SELECT ST_OffsetCurve('LINESTRING(0 0, 10 0)'::GEOMETRY, 1, 8, 'JOIN_MITRE', 0);
+----
+must be greater than zero
+
+statement error
+SELECT ST_OffsetCurve('LINESTRING(0 0, 10 0)'::GEOMETRY, 1, 1001);
+----
+quadsegs must be at most 1000
+
+# Mitre limits are ignored for other join styles
+query I
+SELECT ST_NPoints(ST_OffsetCurve('LINESTRING(0 0, 10 0, 10 10)'::GEOMETRY, -1, 8, 'JOIN_BEVEL', 'nan'::DOUBLE));
+----
+4

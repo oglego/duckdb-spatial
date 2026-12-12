@@ -108,6 +108,7 @@
 | [`ST_NumGeometries`](#st_numgeometries) | Returns the number of component geometries in a collection geometry. |
 | [`ST_NumInteriorRings`](#st_numinteriorrings) | Returns the number of interior rings of a polygon |
 | [`ST_NumPoints`](#st_numpoints) | Returns the number of vertices within a geometry |
+| [`ST_OffsetCurve`](#st_offsetcurve) | Returns a line offset from the input line by the given distance |
 | [`ST_Overlaps`](#st_overlaps) | Returns true if the geometries overlap |
 | [`ST_Perimeter`](#st_perimeter) | Returns the length of the perimeter of the geometry |
 | [`ST_Perimeter_Spheroid`](#st_perimeter_spheroid) | Returns the length of the perimeter in meters using an ellipsoidal model of the earths surface |
@@ -2391,6 +2392,37 @@ UBIGINT ST_NumPoints (box BOX_2D)
 #### Description
 
 Returns the number of vertices within a geometry
+
+----
+
+### ST_OffsetCurve
+
+
+#### Signatures
+
+```sql
+GEOMETRY ST_OffsetCurve (geom GEOMETRY, distance DOUBLE)
+GEOMETRY ST_OffsetCurve (geom GEOMETRY, distance DOUBLE, quadsegs INTEGER)
+GEOMETRY ST_OffsetCurve (geom GEOMETRY, distance DOUBLE, quadsegs INTEGER, join_style VARCHAR)
+GEOMETRY ST_OffsetCurve (geom GEOMETRY, distance DOUBLE, quadsegs INTEGER, join_style VARCHAR, mitre_limit DOUBLE)
+```
+
+#### Description
+
+Returns the offset curve of a line.
+
+Input must be a LINESTRING or MULTILINESTRING. Positive distances offset to the left of the line direction; negative distances offset to the right. The result may have a different geometry type, and collapsed parts are omitted.
+
+`quadsegs` controls round join smoothness (default 8, maximum 1000). `join_style` accepts "JOIN_ROUND", "JOIN_MITRE", or "JOIN_BEVEL". `mitre_limit` applies only to mitre joins and must be positive (default 5).
+
+Results are 2D except at zero distance, when GEOS returns the input unchanged. Outward offsets of closed lines may omit corners or sides. Non-finite coordinates may be ignored. This is a planar operation.
+#### Example
+
+```sql
+SELECT ST_AsText(ST_OffsetCurve('LINESTRING(0 0, 10 0, 10 10)'::GEOMETRY, 1));
+----
+LINESTRING (0 1, 9 1, 9 10)
+```
 
 ----
 
