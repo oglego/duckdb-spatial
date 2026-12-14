@@ -2329,15 +2329,32 @@ struct ST_Normalize {
 
 struct ST_OffsetCurve {
 
+	static constexpr int32_t DEFAULT_SEGMENTS = 8;
+	static constexpr double DEFAULT_MITRE_LIMIT = 5.0;
+
+	static string_t OffsetCurve(LocalState &lstate, Vector &result, const string_t &blob, double distance,
+	                            int32_t segments, GEOSBufJoinStyles join_style, double mitre_limit) {
+		if (!Value::IsFinite(distance)) {
+			throw InvalidInputException("ST_OffsetCurve: distance must be a finite number");
+		}
+
+		const auto geom = lstate.Deserialize(blob);
+		if (geom.type() != GEOS_LINESTRING && geom.type() != GEOS_MULTILINESTRING) {
+			throw InvalidInputException("ST_OffsetCurve: input must be a LINESTRING or MULTILINESTRING");
+		}
+
+		const auto curve = geom.get_offset_curve(distance, segments, join_style, mitre_limit);
+		return lstate.Serialize(result, curve);
+	}
+
 	static void Execute(DataChunk &args, ExpressionState &state, Vector &result) {
 		auto &lstate = LocalState::ResetAndGet(state);
 
-		BinaryExecutor::Execute<string_t, double, string_t>(args.data[0], args.data[1], result, args.size(),
-		                                                    [&](const string_t &blob, double radius) {
-			                                                    const auto geom = lstate.Deserialize(blob);
-			                                                    const auto buffer = geom.get_offset_curve(radius, 8);
-			                                                    return lstate.Serialize(result, buffer);
-		                                                    });
+		BinaryExecutor::Execute<string_t, double, string_t>(
+		    args.data[0], args.data[1], result, args.size(), [&](const string_t &blob, double distance) {
+			    return OffsetCurve(lstate, result, blob, distance, DEFAULT_SEGMENTS, GEOSBUF_JOIN_ROUND,
+			                       DEFAULT_MITRE_LIMIT);
+		    });
 	}
 
 	static void ExecuteWithSegments(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -2345,67 +2362,57 @@ struct ST_OffsetCurve {
 
 		TernaryExecutor::Execute<string_t, double, int32_t, string_t>(
 		    args.data[0], args.data[1], args.data[2], result,
-		    [&](const string_t &blob, double radius, int32_t segments) {
-			    const auto geom = lstate.Deserialize(blob);
-			    const auto buffer = geom.get_offset_curve(radius, segments);
-			    return lstate.Serialize(result, buffer);
+		    [&](const string_t &blob, double distance, int32_t segments) {
+			    return OffsetCurve(lstate, result, blob, distance, segments, GEOSBUF_JOIN_ROUND, DEFAULT_MITRE_LIMIT);
 		    });
 	}
 
-	template <class T>
-	static T TryParseStringArgument(const char *name, const vector<string> &keys, const vector<T> &values,
-	                                const string_t &arg) {
-		D_ASSERT(keys.size() == values.size());
-		for (idx_t i = 0; i < keys.size(); i++) {
-			if (StringUtil::CIEquals(keys[i], arg.GetString())) {
-				return values[i];
-			}
+	static GEOSBufJoinStyles ParseJoinStyle(const string_t &arg) {
+		const auto str = arg.GetString();
+		if (StringUtil::CIEquals(str, "JOIN_ROUND")) {
+			return GEOSBUF_JOIN_ROUND;
 		}
-
-		auto candidates = StringUtil::Join(keys, ", ");
-		throw InvalidInputException("Unknown %s: '%s', accepted inputs: %s", name, arg.GetString().c_str(),
-		                            candidates.c_str());
+		if (StringUtil::CIEquals(str, "JOIN_MITRE")) {
+			return GEOSBUF_JOIN_MITRE;
+		}
+		if (StringUtil::CIEquals(str, "JOIN_BEVEL")) {
+			return GEOSBUF_JOIN_BEVEL;
+		}
+		throw InvalidInputException("Unknown join style: '%s', accepted inputs: JOIN_ROUND, JOIN_MITRE, JOIN_BEVEL",
+		                            str.c_str());
 	}
 
 	static void ExecuteWithStyle(DataChunk &args, ExpressionState &state, Vector &result) {
 		auto &lstate = LocalState::ResetAndGet(state);
 
-		VariadicExecutor::Execute<string_t, string_t, double, int32_t, string_t, string_t, double>(
+		VariadicExecutor::Execute<string_t, string_t, double, int32_t, string_t, double>(
 		    args, result,
-		    [&](const string_t &blob, double radius, int32_t segments, const string_t &cap_style_str,
-		        const string_t &join_style_str, double mitre_limit) {
-			    const auto geom = lstate.Deserialize(blob);
-			    const auto cap_style = TryParseStringArgument<GEOSBufCapStyles>(
-			        "cap style", {"CAP_ROUND", "CAP_FLAT", "CAP_SQUARE"},
-			        {GEOSBUF_CAP_ROUND, GEOSBUF_CAP_FLAT, GEOSBUF_CAP_SQUARE}, cap_style_str);
-
-			    const auto join_style = TryParseStringArgument<GEOSBufJoinStyles>(
-			        "join style", {"JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL"},
-			        {GEOSBUF_JOIN_ROUND, GEOSBUF_JOIN_MITRE, GEOSBUF_JOIN_BEVEL}, join_style_str);
-
-			    const auto buffer = geom.get_buffer_style(radius, segments, cap_style, join_style, mitre_limit);
-			    return lstate.Serialize(result, buffer);
+		    [&](const string_t &blob, double distance, int32_t segments, const string_t &join_style,
+		        double mitre_limit) {
+			    return OffsetCurve(lstate, result, blob, distance, segments, ParseJoinStyle(join_style), mitre_limit);
 		    });
 	}
 
 	static constexpr auto DESCRIPTION = R"(
-	    Returns a buffer around the input geometry at the target distance
+	    Returns a line offset from the input line by the given distance
 
-	    `geom` is the input geometry.
+	    `geom` is the input LINESTRING or MULTILINESTRING. Other geometry types raise an error.
 
-	    `distance` is the target distance for the buffer, using the same units as the input geometry.
+	    `distance` is the offset distance, using the same units as the input geometry. Positive values offset to the left of the line's direction, negative values to the right.
 
-	    `num_triangles` represents how many triangles that will be produced to approximate a quarter circle. The larger the number, the smoother the resulting geometry. The default value is 8.
+	    `num_triangles` is the number of segments used to approximate a quarter circle in round joins. The default value is 8, and GEOS treats smaller values as 8.
 
-		`cap_style` must be one of "CAP_ROUND", "CAP_FLAT", "CAP_SQUARE". This parameter is case-insensitive.
+	    `join_style` must be one of "JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL". This parameter is case-insensitive. The default is "JOIN_ROUND".
 
-	    `join_style` must be one of "JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL". This parameter is case-insensitive.
-
-	    `mitre_limit` only applies when `join_style` is "JOIN_MITRE". It is the ratio of the distance from the corner to the mitre point to the corner radius. The default value is 1.0.
+	    `mitre_limit` only applies when `join_style` is "JOIN_MITRE". It limits how far a mitred corner may extend, as a ratio of the offset distance. The default value is 5.0.
 
 	    This is a planar operation and will not take into account the curvature of the earth.
 	)";
-	static constexpr auto EXAMPLE = "";
+	static constexpr auto EXAMPLE = R"(
+	    SELECT ST_AsText(ST_OffsetCurve('LINESTRING(0 0, 10 0, 10 10)'::GEOMETRY, 1));
+	    ----
+	    LINESTRING (0 1, 9 1, 9 10)
+	)";
 
 	static void Register(ExtensionLoader &loader) {
 
@@ -2437,7 +2444,6 @@ struct ST_OffsetCurve {
 				variant.AddParameter("geom", LogicalType::GEOMETRY());
 				variant.AddParameter("distance", LogicalType::DOUBLE);
 				variant.AddParameter("num_triangles", LogicalType::INTEGER);
-				variant.AddParameter("cap_style", LogicalType::VARCHAR);
 				variant.AddParameter("join_style", LogicalType::VARCHAR);
 				variant.AddParameter("mitre_limit", LogicalType::DOUBLE);
 				variant.SetReturnType(LogicalType::GEOMETRY());
@@ -4019,6 +4025,7 @@ void RegisterGEOSModule(ExtensionLoader &loader) {
 	ST_MinimumRotatedRectangle::Register(loader);
 	ST_Node::Register(loader);
 	ST_Normalize::Register(loader);
+	ST_OffsetCurve::Register(loader);
 	ST_Overlaps::Register(loader);
 	ST_PointOnSurface::Register(loader);
 	ST_Polygonize::Register(loader);

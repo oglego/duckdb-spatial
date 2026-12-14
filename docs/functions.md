@@ -108,7 +108,7 @@
 | [`ST_NumGeometries`](#st_numgeometries) | Returns the number of component geometries in a collection geometry. |
 | [`ST_NumInteriorRings`](#st_numinteriorrings) | Returns the number of interior rings of a polygon |
 | [`ST_NumPoints`](#st_numpoints) | Returns the number of vertices within a geometry |
-| [`ST_OffsetCurve](#st_offsetcurve) | Returns an offset line at a given distance and side from an input line.
+| [`ST_OffsetCurve`](#st_offsetcurve) | Returns a line offset from the input line by the given distance |
 | [`ST_Overlaps`](#st_overlaps) | Returns true if the geometries overlap |
 | [`ST_Perimeter`](#st_perimeter) | Returns the length of the perimeter of the geometry |
 | [`ST_Perimeter_Spheroid`](#st_perimeter_spheroid) | Returns the length of the perimeter in meters using an ellipsoidal model of the earths surface |
@@ -2395,18 +2395,40 @@ Returns the number of vertices within a geometry
 
 ----
 
-### ST_OffsetCurve 
+### ST_OffsetCurve
 
 
 #### Signatures
 
 ```sql
-GEOMETRY ST_OffsetCurve (geometry line, float signed_distance, text style_parameters='')
+GEOMETRY ST_OffsetCurve (geom GEOMETRY, distance DOUBLE)
+GEOMETRY ST_OffsetCurve (geom GEOMETRY, distance DOUBLE, num_triangles INTEGER)
+GEOMETRY ST_OffsetCurve (geom GEOMETRY, distance DOUBLE, num_triangles INTEGER, join_style VARCHAR, mitre_limit DOUBLE)
 ```
 
 #### Description
 
-Returns an offset line at a given distance and side from an input line.
+Returns a line offset from the input line by the given distance
+
+`geom` is the input LINESTRING or MULTILINESTRING. Other geometry types raise an error.
+
+`distance` is the offset distance, using the same units as the input geometry. Positive values offset to the left of the line's direction, negative values to the right.
+
+`num_triangles` is the number of segments used to approximate a quarter circle in round joins. The default value is 8, and GEOS treats smaller values as 8.
+
+`join_style` must be one of "JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL". This parameter is case-insensitive. The default is "JOIN_ROUND".
+
+`mitre_limit` only applies when `join_style` is "JOIN_MITRE". It limits how far a mitred corner may extend, as a ratio of the offset distance. The default value is 5.0.
+
+This is a planar operation and will not take into account the curvature of the earth.
+
+#### Example
+
+```sql
+SELECT ST_AsText(ST_OffsetCurve('LINESTRING(0 0, 10 0, 10 10)'::GEOMETRY, 1));
+----
+LINESTRING (0 1, 9 1, 9 10)
+```
 
 ----
 

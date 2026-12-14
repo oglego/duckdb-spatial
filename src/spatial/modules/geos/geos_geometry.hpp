@@ -689,8 +689,8 @@ inline size_t GeosGeometry::get_num_vertices() const {
 
 inline GeosGeometry GeosGeometry::get_offset_curve(double distance, int quadsegs, int join_style,
                                                    double mitre_limit) const {
-	const auto buffer = GEOSOffsetCurve_r(handle, geom, distance, quadsegs, join_style, mitre_limit);
-	return GeosGeometry(handle, buffer);
+	const auto curve = GEOSOffsetCurve_r(handle, geom, distance, quadsegs, join_style, mitre_limit);
+	return GeosGeometry(handle, curve);
 }
 
 //-- PreparedGeosGeometry --//
