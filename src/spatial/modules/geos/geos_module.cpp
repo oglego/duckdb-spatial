@@ -93,27 +93,6 @@ GeosGeometry LocalState::Deserialize(const string_t &blob) {
 	return GeosGeometry(ctx, geom);
 }
 
-// Case-insensitively match a string argument against a list of accepted keys
-template <class T>
-T TryParseStringArgument(const char *name, const vector<string> &keys, const vector<T> &values, const string_t &arg) {
-	D_ASSERT(keys.size() == values.size());
-	for (idx_t i = 0; i < keys.size(); i++) {
-		if (StringUtil::CIEquals(keys[i], arg.GetString())) {
-			return values[i];
-		}
-	}
-
-	auto candidates = StringUtil::Join(keys, ", ");
-	throw InvalidInputException("Unknown %s: '%s', accepted inputs: %s", name, arg.GetString().c_str(),
-	                            candidates.c_str());
-}
-
-// Shared by ST_Buffer and ST_OffsetCurve so that accepted values and error messages stay in sync
-GEOSBufJoinStyles ParseJoinStyle(const string_t &arg) {
-	return TryParseStringArgument<GEOSBufJoinStyles>("join style", {"JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL"},
-	                                                 {GEOSBUF_JOIN_ROUND, GEOSBUF_JOIN_MITRE, GEOSBUF_JOIN_BEVEL}, arg);
-}
-
 } // namespace
 
 //------------------------------------------------------------------------------
@@ -811,6 +790,21 @@ struct ST_Buffer {
 		    });
 	}
 
+	template <class T>
+	static T TryParseStringArgument(const char *name, const vector<string> &keys, const vector<T> &values,
+	                                const string_t &arg) {
+		D_ASSERT(keys.size() == values.size());
+		for (idx_t i = 0; i < keys.size(); i++) {
+			if (StringUtil::CIEquals(keys[i], arg.GetString())) {
+				return values[i];
+			}
+		}
+
+		auto candidates = StringUtil::Join(keys, ", ");
+		throw InvalidInputException("Unknown %s: '%s', accepted inputs: %s", name, arg.GetString().c_str(),
+		                            candidates.c_str());
+	}
+
 	static void ExecuteWithStyle(DataChunk &args, ExpressionState &state, Vector &result) {
 		auto &lstate = LocalState::ResetAndGet(state);
 
@@ -823,7 +817,9 @@ struct ST_Buffer {
 			        "cap style", {"CAP_ROUND", "CAP_FLAT", "CAP_SQUARE"},
 			        {GEOSBUF_CAP_ROUND, GEOSBUF_CAP_FLAT, GEOSBUF_CAP_SQUARE}, cap_style_str);
 
-			    const auto join_style = ParseJoinStyle(join_style_str);
+			    const auto join_style = TryParseStringArgument<GEOSBufJoinStyles>(
+			        "join style", {"JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL"},
+			        {GEOSBUF_JOIN_ROUND, GEOSBUF_JOIN_MITRE, GEOSBUF_JOIN_BEVEL}, join_style_str);
 
 			    const auto buffer = geom.get_buffer_style(radius, segments, cap_style, join_style, mitre_limit);
 			    return lstate.Serialize(result, buffer);
@@ -2371,6 +2367,21 @@ struct ST_OffsetCurve {
 		    });
 	}
 
+	static GEOSBufJoinStyles ParseJoinStyle(const string_t &arg) {
+		const auto str = arg.GetString();
+		if (StringUtil::CIEquals(str, "JOIN_ROUND")) {
+			return GEOSBUF_JOIN_ROUND;
+		}
+		if (StringUtil::CIEquals(str, "JOIN_MITRE")) {
+			return GEOSBUF_JOIN_MITRE;
+		}
+		if (StringUtil::CIEquals(str, "JOIN_BEVEL")) {
+			return GEOSBUF_JOIN_BEVEL;
+		}
+		throw InvalidInputException("Unknown join style: '%s', accepted inputs: JOIN_ROUND, JOIN_MITRE, JOIN_BEVEL",
+		                            str.c_str());
+	}
+
 	static void ExecuteWithStyle(DataChunk &args, ExpressionState &state, Vector &result) {
 		auto &lstate = LocalState::ResetAndGet(state);
 
@@ -2389,11 +2400,13 @@ struct ST_OffsetCurve {
 
 	    `distance` is the offset distance, using the same units as the input geometry. Positive values offset to the left of the line's direction, negative values to the right.
 
-	    `num_triangles` is the number of segments used to approximate a quarter circle in round joins. The default value is 8, and GEOS treats smaller values as 8.
+	    `num_triangles` is the number of segments used to approximate a quarter circle in round joins. The default value is 8. GEOS may treat smaller values as 8.
 
-	    `join_style` must be one of "JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL". This parameter is case-insensitive. The default is "JOIN_ROUND".
+	    `join_style` must be one of "JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL". This parameter is case-insensitive. The overloads without this parameter use "JOIN_ROUND".
 
-	    `mitre_limit` only applies when `join_style` is "JOIN_MITRE". It limits how far a mitred corner may extend, as a ratio of the offset distance. The default value is 5.0.
+	    `mitre_limit` only applies when `join_style` is "JOIN_MITRE". It limits how far a mitred corner may extend, as a ratio of the offset distance.
+
+	    The result is always 2D: Z values in the input are dropped.
 
 	    This is a planar operation and will not take into account the curvature of the earth.
 	)";

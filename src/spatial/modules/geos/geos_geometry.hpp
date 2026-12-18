@@ -100,8 +100,7 @@ public:
 	GeosGeometry get_buffer(double distance, int quadsegs) const;
 	GeosGeometry get_buffer_style(double distance, int quadsegs, int endcap_style, int join_style,
 	                              double mitre_limit) const;
-	GeosGeometry get_offset_curve(double distance, int quadsegs, int join_style,
-	                              double mitre_limit) const;
+	GeosGeometry get_offset_curve(double distance, int quadsegs, int join_style, double mitre_limit) const;
 
 	GeosGeometry get_coverage_clean(double snapping_distance, double gap_maximum_width) const;
 	GeosGeometry get_coverage_invalid_edges(double tolerance) const;
@@ -564,6 +563,12 @@ inline GeosGeometry GeosGeometry::get_buffer_style(double distance, int quadsegs
 	return GeosGeometry(handle, buffer);
 }
 
+inline GeosGeometry GeosGeometry::get_offset_curve(double distance, int quadsegs, int join_style,
+                                                   double mitre_limit) const {
+	const auto curve = GEOSOffsetCurve_r(handle, geom, distance, quadsegs, join_style, mitre_limit);
+	return GeosGeometry(handle, curve);
+}
+
 inline GeosGeometry GeosGeometry::get_coverage_clean(double snapping_distance, double gap_maximum_width) const {
 
 	auto *params_raw = GEOSCoverageCleanParams_create_r(handle);
@@ -685,12 +690,6 @@ static size_t get_num_vertices_geos(GEOSContextHandle_t handle, const GEOSGeomet
 
 inline size_t GeosGeometry::get_num_vertices() const {
     return get_num_vertices_geos(handle, geom);
-}
-
-inline GeosGeometry GeosGeometry::get_offset_curve(double distance, int quadsegs, int join_style,
-                                                   double mitre_limit) const {
-	const auto curve = GEOSOffsetCurve_r(handle, geom, distance, quadsegs, join_style, mitre_limit);
-	return GeosGeometry(handle, curve);
 }
 
 //-- PreparedGeosGeometry --//

@@ -2414,11 +2414,13 @@ Returns a line offset from the input line by the given distance
 
 `distance` is the offset distance, using the same units as the input geometry. Positive values offset to the left of the line's direction, negative values to the right.
 
-`num_triangles` is the number of segments used to approximate a quarter circle in round joins. The default value is 8, and GEOS treats smaller values as 8.
+`num_triangles` is the number of segments used to approximate a quarter circle in round joins. The default value is 8. GEOS may treat smaller values as 8.
 
-`join_style` must be one of "JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL". This parameter is case-insensitive. The default is "JOIN_ROUND".
+`join_style` must be one of "JOIN_ROUND", "JOIN_MITRE", "JOIN_BEVEL". This parameter is case-insensitive. The overloads without this parameter use "JOIN_ROUND".
 
-`mitre_limit` only applies when `join_style` is "JOIN_MITRE". It limits how far a mitred corner may extend, as a ratio of the offset distance. The default value is 5.0.
+`mitre_limit` only applies when `join_style` is "JOIN_MITRE". It limits how far a mitred corner may extend, as a ratio of the offset distance.
+
+The result is always 2D: Z values in the input are dropped.
 
 This is a planar operation and will not take into account the curvature of the earth.
 
